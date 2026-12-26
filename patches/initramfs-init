@@ -80,8 +80,10 @@ else
 fi
 
 # 早期喂狗（防 30s 硬件看门狗复位）
+# 注意：必须保持同一个 fd 打开并周期写入。若每轮 echo 后 close 且未写 magic 'V'，
+# 内核 watchdog_release() 会每次都打印 pr_crit "watchdog did not stop!" 并 ping，造成日志刷屏。
 if [ -e /dev/watchdog ]; then
-    (while true; do echo 1 > /dev/watchdog; sleep 2; done) >/dev/null 2>&1 &
+    (exec 3>/dev/watchdog; while true; do printf 1 >&3; sleep 2; done) >/dev/null 2>&1 &
 fi
 # 挂载 userdata，优先用其中的 ubuntu.img（loop），保留分区内其它数据
 log ""
@@ -134,20 +136,21 @@ if [ $MRC -eq 0 ]; then
 [Unit]
 Description=Hardware watchdog feeder
 [Service]
-ExecStart=/bin/sh -c 'while true; do echo 1 > /dev/watchdog; sleep 2; done'
+ExecStart=/bin/sh -c 'exec 3>/dev/watchdog; while true; do printf 1 >&3; sleep 2; done'
 Restart=always
 [Install]
 WantedBy=multi-user.target
 EOF
+            # 修复旧 rootfs 中 rc.local 遗留的重复喂狗循环（会与 wdt-feed 抢 /dev/watchdog 并刷日志）
+            if [ -e /newroot/etc/rc.local ] && grep -q '/dev/watchdog' /newroot/etc/rc.local 2>/dev/null; then
+                printf '#!/bin/sh\nexit 0\n' > /newroot/etc/rc.local
+                chmod 755 /newroot/etc/rc.local
+            fi
             mkdir -p /newroot/etc/systemd/system/multi-user.target.wants
             ln -sf /etc/systemd/system/wdt-feed.service /newroot/etc/systemd/system/multi-user.target.wants/wdt-feed.service
             mkdir -p /newroot/etc/systemd/sleep.conf.d
             printf "[Sleep]\nAllowSuspend=no\nAllowHibernation=no\nAllowSuspendThenHibernate=no\nAllowHybridSleep=no\n" > /newroot/etc/systemd/sleep.conf.d/disable-sleep.conf
             for t in sleep.target suspend.target hibernate.target hybrid-sleep.target; do ln -sf /dev/null /newroot/etc/systemd/system/$t; done
-            if [ ! -e /newroot/etc/rc.local ]; then
-                printf '#!/bin/sh\n(while true; do echo 1 > /dev/watchdog; sleep 2; done) >/dev/null 2>&1 &\nexit 0\n' > /newroot/etc/rc.local
-                chmod 755 /newroot/etc/rc.local
-            fi
         fi
 
         kill -9 -1 2>/dev/null
