@@ -26,7 +26,7 @@ G=/sys/kernel/config/usb_gadget/g1
 mkdir -p $G 2>/dev/null
 cd $G
 echo 0x1d6b > idVendor
-echo 0x0104 > idProduct
+echo 0x0106 > idProduct
 mkdir -p strings/0x409
 echo "gauguin" > strings/0x409/serialnumber
 echo "Xiaomi" > strings/0x409/manufacturer
@@ -34,6 +34,12 @@ echo "Redmi Note 9 Pro 5G" > strings/0x409/product
 mkdir -p configs/c.1/strings/0x409
 echo "rndis+ecm+acm" > configs/c.1/strings/0x409/configuration
 mkdir -p functions/rndis.usb0
+# Microsoft OS descriptor: Windows 免驱识别 RNDIS (USB\MS_COMP_RNDIS)
+echo 0x7 > os_desc/b_vendor_code
+echo MSFT100 > os_desc/qw_sign
+echo 1 > os_desc/use
+echo RNDIS > functions/rndis.usb0/os_desc/interface.rndis/compatible_id
+echo 5162001 > functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id
 mkdir -p functions/ecm.usb0
 mkdir -p functions/acm.usb0
 echo "02:00:00:00:00:01" > functions/ecm.usb0/dev_addr 2>/dev/null
@@ -41,6 +47,7 @@ echo "02:00:00:00:00:02" > functions/ecm.usb0/host_addr 2>/dev/null
 ln -sf functions/rndis.usb0 configs/c.1/ 2>/dev/null
 ln -sf functions/ecm.usb0 configs/c.1/ 2>/dev/null
 ln -sf functions/acm.usb0 configs/c.1/ 2>/dev/null
+ln -sf configs/c.1 os_desc/c.1 2>/dev/null
 UDC=$(ls /sys/class/udc 2>/dev/null | head -1)
 if [ -n "$UDC" ]; then
     echo "UDC: $UDC"
@@ -72,6 +79,10 @@ else
     log "!! consolehub 缺失，telnet 不可用"
 fi
 
+# 早期喂狗（防 30s 硬件看门狗复位）
+if [ -e /dev/watchdog ]; then
+    (while true; do echo 1 > /dev/watchdog; sleep 2; done) >/dev/null 2>&1 &
+fi
 # 挂载 userdata，优先用其中的 ubuntu.img（loop），保留分区内其它数据
 log ""
 log "--- userdata /dev/sda35 ---"
@@ -117,6 +128,28 @@ if [ $MRC -eq 0 ]; then
     fi
     if [ $ROOTOK -eq 1 ] && [ -x /newroot/sbin/init ]; then
         log "rootfs OK, switching root..."
+        # 预置喂狗服务与禁挂起（防 30s watchdog 复位 / 空闲挂起）
+        if [ -d /newroot/etc/systemd/system ]; then
+            cat > /newroot/etc/systemd/system/wdt-feed.service <<'EOF'
+[Unit]
+Description=Hardware watchdog feeder
+[Service]
+ExecStart=/bin/sh -c 'while true; do echo 1 > /dev/watchdog; sleep 2; done'
+Restart=always
+[Install]
+WantedBy=multi-user.target
+EOF
+            mkdir -p /newroot/etc/systemd/system/multi-user.target.wants
+            ln -sf /etc/systemd/system/wdt-feed.service /newroot/etc/systemd/system/multi-user.target.wants/wdt-feed.service
+            mkdir -p /newroot/etc/systemd/sleep.conf.d
+            printf "[Sleep]\nAllowSuspend=no\nAllowHibernation=no\nAllowSuspendThenHibernate=no\nAllowHybridSleep=no\n" > /newroot/etc/systemd/sleep.conf.d/disable-sleep.conf
+            for t in sleep.target suspend.target hibernate.target hybrid-sleep.target; do ln -sf /dev/null /newroot/etc/systemd/system/$t; done
+            if [ ! -e /newroot/etc/rc.local ]; then
+                printf '#!/bin/sh\n(while true; do echo 1 > /dev/watchdog; sleep 2; done) >/dev/null 2>&1 &\nexit 0\n' > /newroot/etc/rc.local
+                chmod 755 /newroot/etc/rc.local
+            fi
+        fi
+
         kill -9 -1 2>/dev/null
         sync
         exec switch_root /newroot /sbin/init

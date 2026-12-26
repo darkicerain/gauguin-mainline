@@ -5,6 +5,8 @@
 # 用法:
 #   bash build-gauguin.sh              # 默认构建 7.3.7
 #   bash build-gauguin.sh 7.3.8        # 升级到新版本时只改这个参数
+#   JOBS=10 bash build-gauguin.sh      # 限制并行编译线程数
+#   SKIP_PATCH=1 bash build-gauguin.sh # Release 预打补丁源码自动跳过；也可强制指定
 #
 # 依赖: gcc-aarch64-linux-gnu bison flex bc libssl-dev libelf-dev \
 #       cpio python3 curl
@@ -19,10 +21,23 @@ DL="$BASE/dl"
 OUT="$BASE/out"
 PATCH="$BASE/patches"
 CROSS="aarch64-linux-gnu-"
-JOBS="$(nproc)"
+JOBS="${JOBS:-$(nproc)}"
 CMDLINE="arm-smmu.disable_bypass=0 ignore_loglevel clk_ignore_unused pd_ignore_unused regulator_ignore_unused console=tty0 panic=0"
 
 log() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
+
+# 补丁脚本分散在 patches/ 与 scripts/ 两处，按目录顺序解析
+patch_py() {
+    local name="$1"; shift
+    for d in "$PATCH" "$BASE/scripts"; do
+        if [ -f "$d/$name" ]; then
+            python3 "$d/$name" "$@"
+            return $?
+        fi
+    done
+    echo "!! 找不到补丁脚本 $name"
+    return 1
+}
 
 # ---------- 1. 源码 ----------
 log "1/6 源码 linux-$VER"
@@ -41,6 +56,15 @@ fi
 cd "$SRC"
 
 # ---------- 2. 补丁 ----------
+# Release 源码包（linux-$VER-gauguin-src.tar.gz）已预打全部补丁，检测到标记时自动跳过；
+# 部分补丁脚本非幂等（重复执行会破坏源码），SKIP_PATCH=1 可强制跳过。
+if [ "${SKIP_PATCH:-auto}" = 1 ] || { [ "${SKIP_PATCH:-auto}" = auto ] && \
+        grep -q "gauguin cs35l41 sclk pll" sound/soc/qcom/sm8250.c 2>/dev/null && \
+        grep -q "gauguin cs35l41 + mi2s2 v1" arch/arm64/boot/dts/qcom/sm7225-xiaomi-gauguin.dts 2>/dev/null && \
+        grep -q "gauguin PLL reset-release rewrite" drivers/gpu/drm/msm/dsi/phy/dsi_phy_10nm.c 2>/dev/null && \
+        grep -q "gauguin touch resume" drivers/input/touchscreen/novatek-nt36672c-spi.c 2>/dev/null; }; then
+    log "2/6 补丁已在位，跳过（源码已预打补丁）"
+else
 log "2/6 应用 gauguin 补丁"
 DTS="arch/arm64/boot/dts/qcom/sm7225-xiaomi-gauguin.dts"
 if [ ! -f "$DTS" ]; then
@@ -48,12 +72,12 @@ if [ ! -f "$DTS" ]; then
     printf "dtb-\$(CONFIG_ARCH_QCOM)\t+= sm7225-xiaomi-gauguin.dtb\n" >> arch/arm64/boot/dts/qcom/Makefile
 fi
 # GPU 与 WiFi/BT 节点（幂等，升级内核版本后自动重放）
-python3 "$PATCH/patch_gpu_dts.py" "$DTS"
-python3 "$PATCH/patch_wifi_bt_dts.py" "$DTS"
-python3 "$PATCH/patch_modem_dts.py" "$DTS"
-python3 "$PATCH/patch_alias_dts.py" "$DTS"
-python3 "$PATCH/patch_uart_bias_dts.py" "$DTS"
-python3 "$PATCH/patch_wifi_ldo_dts.py" "$DTS"
+patch_py patch_gpu_dts.py "$DTS"
+patch_py patch_wifi_bt_dts.py "$DTS"
+patch_py patch_modem_dts.py "$DTS"
+patch_py patch_alias_dts.py "$DTS"
+patch_py patch_uart_bias_dts.py "$DTS"
+patch_py patch_wifi_ldo_dts.py "$DTS"
 # 内存布局 + rmtfs（ADSP/modem 共享内存，缺失会让 WiFi/USB 等依赖 ADSP 的功能全挂）
 python3 "$PATCH/patch_memory_dts.py" "$DTS"
 grep -q "gauguin memory + rmtfs v1" "$DTS" || { echo "!! 内存/rmtfs DTS 补丁失败"; exit 1; }
@@ -234,6 +258,7 @@ python3 "$PATCH/patch_cs35l41_lv_drv.py" .
 grep -q "gauguin cs35l41 lv" sound/soc/codecs/cs35l41.c || { echo "!! CS35L41 LV 驱动补丁失败"; exit 1; }
 python3 "$PATCH/patch_cs35l41_machine.py" sound/soc/qcom/sm8250.c
 grep -q "gauguin cs35l41 sclk pll" sound/soc/qcom/sm8250.c || { echo "!! CS35L41 machine 补丁失败"; exit 1; }
+fi
 
 # ---------- 3. 配置 ----------
 log "3/6 生成 .config（pmOS 基线 + gauguin 选项）"
@@ -317,6 +342,26 @@ grep -q "^CONFIG_QCOM_PD_MAPPER=y" .config || { echo "!! PD Mapper 未内建（W
 grep -q "^CONFIG_SND_SOC_CS35L41_I2C=y" .config || { echo "!! CS35L41 I2C 未内建"; exit 1; }
 grep -q "^CONFIG_SND_SOC_WM_ADSP=y" .config || { echo "!! WM_ADSP 未内建（CS35L41 依赖）"; exit 1; }
 
+# ---------- 3.5 Docker 网络支持：netfilter / nftables / iptables / bridge / veth 全部内建 ----------
+# rootfs 没有 /lib/modules，=m 的模块在设备上等于不存在（dockerd 会报
+# "iptables -t nat -N DOCKER: Could not fetch rule set generation id" 或
+#  "veth/bridge: Unknown device type"）。把 netfilter 相关模块全部改成 =y。
+log "3.5/6 启用 Docker 网络支持（全部内建）"
+for sym in $(grep -E '^CONFIG_(NF_|NFT_|NETFILTER|IP_NF_|IP6_NF_|BRIDGE|VETH|MACVLAN|IPVLAN|VXLAN|DUMMY|NET_SCHED|NET_CLS|NET_ACT|TUN)[A-Z0-9_]*=m$' .config | sed 's/^CONFIG_//; s/=m$//'); do
+    ./scripts/config --enable "$sym"
+done
+./scripts/config --enable BRIDGE BRIDGE_NETFILTER VETH NETFILTER NF_TABLES NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 NF_TABLES_ARP NF_TABLES_BRIDGE NF_NAT NF_CONNTRACK NFT_NAT NFT_MASQ NFT_COMPAT NFT_FIB NFT_FIB_INET NFT_FIB_IPV4 NFT_FIB_IPV6 NFT_CT NFT_COUNTER NFT_LOG NFT_REJECT NFT_REJECT_INET NFT_REJECT_IPV4 NFT_REJECT_IPV6 NETFILTER_XTABLES NETFILTER_XT_TARGET_MASQUERADE NETFILTER_XT_TARGET_REDIRECT NETFILTER_XT_TARGET_REJECT IP_NF_IPTABLES IP_NF_FILTER IP_NF_NAT IP_NF_MANGLE IP_NF_RAW IP6_NF_IPTABLES IP6_NF_FILTER IP6_NF_NAT IP6_NF_MANGLE IP6_NF_RAW
+# 关闭 debug info / BTF：加快编译、显著减小 Image（WSL 下内存也更宽裕）
+./scripts/config --enable DEBUG_INFO_NONE --disable DEBUG_INFO --disable DEBUG_INFO_BTF --disable DEBUG_INFO_BTF_MODULES --disable DEBUG_INFO_DWARF5 --disable DEBUG_INFO_DWARF4
+make ARCH=arm64 CROSS_COMPILE="$CROSS" olddefconfig >/dev/null
+for s in BRIDGE BRIDGE_NETFILTER VETH NETFILTER NF_TABLES NF_TABLES_INET NF_TABLES_IPV4 NF_CONNTRACK NF_NAT NFT_NAT NFT_MASQ NFT_CT NFT_FIB_INET NETFILTER_XTABLES IP_NF_IPTABLES IP_NF_FILTER IP_NF_NAT NETFILTER_XT_TARGET_MASQUERADE; do
+    grep -q "^CONFIG_$s=y" .config || { echo "!! Docker 依赖 $s 未内建"; exit 1; }
+done
+if grep -q "^CONFIG_DEBUG_INFO=y" .config || grep -q "^CONFIG_DEBUG_INFO_BTF=y" .config; then
+    echo "!! DEBUG_INFO / BTF 未关闭"
+    exit 1
+fi
+
 # ---------- 4. 编译 ----------
 log "4/6 编译 Image + dtb（$JOBS 线程）"
 make ARCH=arm64 CROSS_COMPILE="$CROSS" -j"$JOBS" Image dtbs
@@ -327,7 +372,7 @@ BB="$DL/busybox-x/bin/busybox.static"
 if [ ! -f "$BB" ]; then
     mkdir -p "$DL/busybox-x"
     curl -fsS -o "$DL/busybox.apk" \
-        "https://mirrors.tuna.tsinghua.edu.cn/alpine/latest-stable/main/aarch64/busybox-static-1.38.0-r9.apk"
+        "https://mirrors.tuna.tsinghua.edu.cn/alpine/latest-stable/main/aarch64/busybox-static-1.38.0-r13.apk"
     tar -xzf "$DL/busybox.apk" -C "$DL/busybox-x" 2>/dev/null
 fi
 IR="$BASE/initramfs-build"
