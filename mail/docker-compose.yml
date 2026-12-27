@@ -1,0 +1,42 @@
+name: mail
+
+services:
+  dovecot:
+    build:
+      context: ./dovecot
+    image: gauguin/dovecot:local
+    container_name: mail-dovecot
+    restart: unless-stopped
+    hostname: ${MAIL_HOSTNAME:-mail.example.com}
+    ports:
+      - "993:993"
+      - "995:995"
+    volumes:
+      - ./config/dovecot/dovecot.conf:/etc/dovecot/dovecot.conf:ro
+      - ./config/dovecot/users:/etc/dovecot/users:ro
+      - ./certs:/etc/ssl/mail:ro
+      - ./data/vmail:/var/vmail
+
+  opensmtpd:
+    build:
+      context: ./opensmtpd
+    image: gauguin/opensmtpd:local
+    container_name: mail-opensmtpd
+    restart: unless-stopped
+    hostname: ${MAIL_HOSTNAME:-mail.example.com}
+    depends_on:
+      - dovecot
+    ports:
+      - "25:25"
+      - "587:587"
+    volumes:
+      - ./config/opensmtpd/smtpd.conf:/etc/smtpd/smtpd.conf:ro
+      - ./config/opensmtpd/relay_auth:/etc/smtpd/relay_auth:ro
+      - ./config/opensmtpd/submission_auth:/etc/smtpd/submission_auth:ro
+      - ./config/opensmtpd/senders:/etc/smtpd/senders:ro
+      - ./config/opensmtpd/recipients:/etc/smtpd/recipients:ro
+      - ./certs:/etc/ssl/mail:ro
+      - smtpd_spool:/var/spool/smtpd
+
+volumes:
+  smtpd_spool:
