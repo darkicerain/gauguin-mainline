@@ -365,11 +365,13 @@ done
     --enable IP_NF_MANGLE --enable IP_NF_RAW \
     --enable IP6_NF_IPTABLES --enable IP6_NF_FILTER --enable IP6_NF_NAT \
     --enable IP6_NF_MANGLE --enable IP6_NF_RAW
+# PPP/PPPoE：pppd 的 rp-pppoe 插件需要 ppp_generic 与 pppoe，rootfs 无模块必须内建
+./scripts/config --enable PPP --enable PPPOE --enable PPP_ASYNC
 # 关闭 debug info / BTF：加快编译、显著减小 Image（WSL 下内存也更宽裕）
 ./scripts/config --enable DEBUG_INFO_NONE --disable DEBUG_INFO --disable DEBUG_INFO_BTF --disable DEBUG_INFO_BTF_MODULES --disable DEBUG_INFO_DWARF5 --disable DEBUG_INFO_DWARF4
 make ARCH=arm64 CROSS_COMPILE="$CROSS" olddefconfig >/dev/null
-for s in BRIDGE BRIDGE_NETFILTER VETH NETFILTER NF_TABLES NF_TABLES_INET NF_TABLES_IPV4 NF_CONNTRACK NF_NAT NFT_NAT NFT_MASQ NFT_CT NFT_FIB_INET NETFILTER_XTABLES IP_NF_IPTABLES IP_NF_FILTER IP_NF_NAT NETFILTER_XT_TARGET_MASQUERADE; do
-    grep -q "^CONFIG_$s=y" .config || { echo "!! Docker 依赖 $s 未内建"; exit 1; }
+for s in BRIDGE BRIDGE_NETFILTER VETH NETFILTER NF_TABLES NF_TABLES_INET NF_TABLES_IPV4 NF_CONNTRACK NF_NAT NFT_NAT NFT_MASQ NFT_CT NFT_FIB_INET NETFILTER_XTABLES IP_NF_IPTABLES IP_NF_FILTER IP_NF_NAT NETFILTER_XT_TARGET_MASQUERADE PPP PPPOE; do
+    grep -q "^CONFIG_$s=y" .config || { echo "!! Docker/PPPoE 依赖 $s 未内建"; exit 1; }
 done
 if grep -q "^CONFIG_DEBUG_INFO=y" .config || grep -q "^CONFIG_DEBUG_INFO_BTF=y" .config; then
     echo "!! DEBUG_INFO / BTF 未关闭"
