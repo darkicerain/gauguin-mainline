@@ -1,0 +1,21 @@
+name: cf-dns
+
+services:
+  cf-ddns:
+    build: .
+    image: gauguin/cf-ddns:local
+    container_name: cf-ddns
+    restart: unless-stopped
+
+    # 密钥只从 .env 注入，不要写进 environment。
+    env_file:
+      - .env
+
+    volumes:
+      - ./config.json:/app/config.json:ro
+      - ./state:/app/state
+
+    command: ["daemon", "-config", "/app/config.json"]
+
+    # DDNS 只需主动访问 Cloudflare / IP 探测源，不监听任何端口。
+    # 默认 bridge 网络即可。

@@ -61,10 +61,12 @@ docker compose up -d --build
 | 记录 | 值 |
 |---|---|
 | `MX example.com` | `mail.example.com`（优先级 10） |
-| `A mail.example.com` | 手机当前公网 IPv4（家庭宽带需 DDNS） |
-| `AAAA mail.example.com` | 手机的稳定公网 IPv6（可选，若有） |
+| `A mail.example.com` | 手机当前公网 IPv4（`../cf-dns` DDNS 自动维护，DNS only） |
+| `AAAA mail.example.com` | 手机的稳定公网 IPv6（可选，若有且出站可用） |
 
 公网只放行 25（收信）；587/993/995 走防火墙 `DOCKER-USER` 仅允许内网/USB，不暴露公网。
+
+自签证书按 `MAIL_HOSTNAME` 生成；修改域名后重新运行 `setup.sh` 会自动检测不匹配并重建证书。
 
 ## 证书
 

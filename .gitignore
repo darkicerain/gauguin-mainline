@@ -29,6 +29,9 @@ mail/.env
 mail/config/
 mail/certs/
 mail/data/
+cf-dns/.env
+cf-dns/state/
+cf-dns/ddns
 
 # ===== 系统文件 =====
 .DS_Store

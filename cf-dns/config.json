@@ -1,0 +1,27 @@
+{
+  "comment": "手机 Linux 上的 Cloudflare DDNS：只维护邮件域名解析，不修改 Windows 上由 cf-dns-local 托管的 host/www/apex/ai 记录。MX/SPF/DKIM/DMARC 为静态记录，在 Cloudflare 中配置。${VAR} 由 .env 注入，本文件不含密钥。",
+  "api_token": "${CF_API_TOKEN}",
+  "zone_id": "${CF_ZONE_ID}",
+  "check_interval": 300,
+  "api_timeout_seconds": 30,
+  "ip_timeout_seconds": 10,
+  "ipv4_api_urls": [
+    "http://ip.3322.net",
+    "http://members.3322.org/dyndns/getip",
+    "http://ddns.oray.com/checkip",
+    "https://myip.ipip.net"
+  ],
+  "default_ttl": 1,
+  "default_proxied": false,
+  "state_file": "state/state.json",
+  "records": [
+    {
+      "comment": "手机 PPPoE 公网 IPv4；SMTP 收信不能用 Cloudflare 代理，必须 DNS only",
+      "name": "mail.hdtvsite.com",
+      "type": "A",
+      "content": "auto",
+      "ttl": 1,
+      "proxied": false
+    }
+  ]
+}

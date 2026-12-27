@@ -164,10 +164,19 @@ service lmtp {
 EOF
 chmod 644 config/dovecot/dovecot.conf
 
-if [ ! -s certs/mail.crt ] || [ ! -s certs/mail.key ]; then
+CERT_OK=0
+if [ -s certs/mail.crt ] && [ -s certs/mail.key ] && command -v openssl >/dev/null 2>&1; then
+  if openssl x509 -in certs/mail.crt -noout -checkhost "$MAIL_HOSTNAME" 2>/dev/null | grep -qi "does match"; then
+    CERT_OK=1
+  fi
+fi
+if [ "$CERT_OK" != "1" ]; then
   if ! command -v openssl >/dev/null 2>&1; then
     echo "ERROR: 缺少 openssl，无法生成自签名证书" >&2
     exit 1
+  fi
+  if [ -e certs/mail.crt ] || [ -e certs/mail.key ]; then
+    echo "现有证书与 ${MAIL_HOSTNAME} 不匹配，重新生成自签名证书。"
   fi
   openssl req -x509 -nodes -newkey rsa:2048 -sha256 -days 3650 \
     -keyout certs/mail.key -out certs/mail.crt \

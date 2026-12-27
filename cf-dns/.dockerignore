@@ -1,0 +1,5 @@
+.env
+state
+config.json
+*.md
+build.ps1
